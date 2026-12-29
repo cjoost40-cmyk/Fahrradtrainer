@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watt-Steuerung D100</title>
+<style>
+body{margin:0;padding:16px;background:#111;color:#eee;font-family:system-ui,sans-serif;text-align:center}
+main{max-width:420px;margin:auto}
+button{font-size:1.2rem;padding:16px;border:0;border-radius:12px;background:#2a2a2a;color:#eee;width:100%}
+button:disabled{opacity:.35}
+.row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}
+.two{grid-template-columns:1fr 1fr}
+#target{font-size:4.5rem;font-weight:700;margin:8px 0}
+.live{font-size:2rem;margin:0}
+small{color:#999}
+#connect{background:#1769e0}
+#stop{background:#b3261e}
+</style>
+</head>
+<body>
+<main>
+<button id="connect">Mit Trainer verbinden</button>
+<p id="status">Nicht verbunden</p>
+<small>Zielleistung</small>
+<div id="target">100 W</div>
+<div class="row">
+<button data-d="-25">−25</button><button data-d="-5">−5</button><button data-d="5">+5</button><button data-d="25">+25</button>
+</div>
+<div class="row">
+<button data-w="80">80</button><button data-w="120">120</button><button data-w="160">160</button><button data-w="200">200</button>
+</div>
+<div class="row two"><button id="start">Start</button><button id="stop">Stopp</button></div>
+<div class="row two">
+<div><small>Aktuell</small><p class="live" id="power">– W</p></div>
+<div><small>Trittfrequenz</small><p class="live" id="cad">–</p></div>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const controls = [...document.querySelectorAll('button:not(#connect)')];
+let device, cp, target = 100, min = 30, max = 600, running = false;
+let queue = Promise.resolve(), pending = null;
+
+const say = t => $('status').textContent = t;
+const enable = on => controls.forEach(b => b.disabled = !on);
+const show = () => $('target').textContent = target + ' W';
+enable(false);
+
+// Befehle nacheinander senden und auf die Antwort des Trainers warten
+function send(bytes) {
+  const job = queue.then(() => new Promise((ok, fail) => {
+    const timer = setTimeout(() => { pending = null; fail(new Error('Keine Antwort vom Trainer')); }, 3000);
+    pending = { op: bytes[0], done: code => {
+      clearTimeout(timer); pending = null;
+      code === 1 ? ok() : fail(new Error('Trainer lehnt ab (Code ' + code + ')'));
+    }};
+    cp.writeValueWithResponse(new Uint8Array(bytes)).catch(e => { clearTimeout(timer); pending = null; fail(e); });
+  }));
+  queue = job.catch(() => {});
+  return job;
+}
+const sendTarget = () => send([0x05, target & 0xff, (target >> 8) & 0xff]);
+
+function onResponse(e) {
+  const v = e.target.value;
+  if (v.getUint8(0) === 0x80 && pending && v.getUint8(1) === pending.op) pending.done(v.getUint8(2));
+}
+
+function onBikeData(e) {
+  const v = e.target.value, f = v.getUint16(0, true);
+  let i = 2;
+  if (!(f & 1)) i += 2;            // Geschwindigkeit
+  if (f & 2) i += 2;               // Ø Geschwindigkeit
+  if (f & 4) { $('cad').textContent = Math.round(v.getUint16(i, true) / 2); i += 2; }
+  if (f & 8) i += 2;               // Ø Trittfrequenz
+  if (f & 16) i += 3;              // Distanz
+  if (f & 32) i += 2;              // Widerstand
+  if (f & 64) $('power').textContent = v.getInt16(i, true) + ' W';
+}
+
+async function connect() {
+  if (!navigator.bluetooth) return say('Dieser Browser kann kein Web-Bluetooth. Nutze Chrome oder Edge (iPhone: Bluefy).');
+  try {
+    say('Suche …');
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [0x1826] }] });
+    device.ongattserverdisconnected = () => { running = false; enable(false); say('Verbindung getrennt'); };
+    const gatt = await device.gatt.connect();
+    const s = await gatt.getPrimaryService(0x1826);
+    cp = await s.getCharacteristic(0x2ad9);
+    cp.addEventListener('characteristicvaluechanged', onResponse);
+    await cp.startNotifications();
+    const data = await s.getCharacteristic(0x2ad2);
+    data.addEventListener('characteristicvaluechanged', onBikeData);
+    await data.startNotifications();
+    try {
+      const r = await (await s.getCharacteristic(0x2ad8)).readValue();
+      min = Math.max(0, r.getInt16(0, true));
+      max = r.getInt16(2, true);
+    } catch (_) {}
+    await send([0x00]); // Steuerung anfordern
+    enable(true);
+    say('Verbunden: ' + (device.name || 'Trainer'));
+    navigator.wakeLock?.request('screen').catch(() => {});
+  } catch (e) {
+    say('Fehler: ' + e.message);
+    device?.gatt?.disconnect();
+  }
+}
+
+let debounce;
+function setTarget(w) {
+  target = Math.min(max, Math.max(min, w));
+  show();
+  clearTimeout(debounce);
+  if (running) debounce = setTimeout(() => sendTarget().catch(e => say(e.message)), 250);
+}
+
+$('connect').onclick = connect;
+document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => setTarget(target + +b.dataset.d));
+document.querySelectorAll('[data-w]').forEach(b => b.onclick = () => setTarget(+b.dataset.w));
+$('start').onclick = async () => {
+  try { await send([0x07]); await sendTarget(); running = true; say('ERG aktiv'); }
+  catch (e) { say(e.message); }
+};
+$('stop').onclick = async () => {
+  running = false; clearTimeout(debounce);
+  try { await send([0x08, 0x01]); say('Gestoppt'); }
+  catch (e) { say(e.message); }
+};
+</script>
+</body>
+</html>
