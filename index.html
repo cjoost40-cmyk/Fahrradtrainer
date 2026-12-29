@@ -14,6 +14,14 @@ button:disabled{opacity:.35}
 #target{font-size:4.5rem;font-weight:700;margin:8px 0}
 .live{font-size:2rem;margin:0}
 small{color:#999}
+h2{font-size:1.2rem;margin:28px 0 8px;text-align:left}
+select,input{font-size:1.1rem;padding:10px;border:0;border-radius:10px;background:#2a2a2a;color:#eee;width:100%;box-sizing:border-box;text-align:center}
+label{display:block;color:#999;font-size:.85rem}
+.form{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+#run{background:#1d1d1d;border-radius:12px;padding:12px;margin:12px 0}
+#left{font-size:3rem;font-weight:700}
+progress{width:100%;accent-color:#1769e0;color-scheme:dark}
+[hidden]{display:none!important}
 #connect{background:#1769e0}
 #stop{background:#b3261e}
 </style>
@@ -30,15 +38,42 @@ small{color:#999}
 <div class="row">
 <button data-w="80">80</button><button data-w="120">120</button><button data-w="160">160</button><button data-w="200">200</button>
 </div>
+<div id="run" hidden>
+<div id="phase"></div>
+<div id="left"></div>
+<progress id="bar" max="1" value="0"></progress>
+<small id="next"></small>
+<div class="row two"><button id="pause">Pause</button><button id="skip">Überspringen</button></div>
+</div>
 <div class="row two"><button id="start">Start</button><button id="stop">Stopp</button></div>
 <div class="row two">
 <div><small>Aktuell</small><p class="live" id="power">– W</p></div>
 <div><small>Trittfrequenz</small><p class="live" id="cad">–</p></div>
 </div>
+<h2>Intervalltraining</h2>
+<select id="preset">
+<option value="0">Einsteiger: 6 × 1 min</option>
+<option value="1">Klassiker: 5 × 3 min</option>
+<option value="2">Ausdauer: 3 × 10 min</option>
+<option value="3">Kurz und hart: 10 × 30 s</option>
+</select>
+<div class="form">
+<label>Aufwärmen (min)<input id="warm" type="number" min="0" step="1"></label>
+<label>Wiederholungen<input id="reps" type="number" min="1" step="1"></label>
+<label>Belastung (Sek.)<input id="on" type="number" min="10" step="10"></label>
+<label>Belastung (Watt)<input id="onW" type="number" step="5"></label>
+<label>Erholung (Sek.)<input id="off" type="number" min="0" step="10"></label>
+<label>Erholung (Watt)<input id="offW" type="number" step="5"></label>
+<label>Ausfahren (min)<input id="cool" type="number" min="0" step="1"></label>
+<label>Warm/Aus (Watt)<input id="easyW" type="number" step="5"></label>
+</div>
+<p id="total"></p>
+<button id="go">Intervalltraining starten</button>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 const controls = [...document.querySelectorAll('button:not(#connect)')];
+const quick = [...document.querySelectorAll('[data-w]'), $('start'), $('go')];
 let device, cp, target = 100, min = 30, max = 600, running = false;
 let queue = Promise.resolve(), pending = null;
 
@@ -84,7 +119,7 @@ async function connect() {
   try {
     say('Suche …');
     device = await navigator.bluetooth.requestDevice({ filters: [{ services: [0x1826] }] });
-    device.ongattserverdisconnected = () => { running = false; enable(false); say('Verbindung getrennt'); };
+    device.ongattserverdisconnected = () => { running = false; pauseWorkout(); enable(false); say('Verbindung getrennt'); };
     const gatt = await device.gatt.connect();
     const s = await gatt.getPrimaryService(0x1826);
     cp = await s.getCharacteristic(0x2ad9);
@@ -100,6 +135,7 @@ async function connect() {
     } catch (_) {}
     await send([0x00]); // Steuerung anfordern
     enable(true);
+    if (workout) { quick.forEach(b => b.disabled = true); }
     say('Verbunden: ' + (device.name || 'Trainer'));
     navigator.wakeLock?.request('screen').catch(() => {});
   } catch (e) {
@@ -116,18 +152,174 @@ function setTarget(w) {
   if (running) debounce = setTimeout(() => sendTarget().catch(e => say(e.message)), 250);
 }
 
+// --- Intervalltraining ---
+const FIELDS = ['warm', 'reps', 'on', 'onW', 'off', 'offW', 'cool', 'easyW'];
+const PRESETS = [
+  [5, 6, 60, 140, 60, 80, 5, 90],
+  [8, 5, 180, 180, 120, 100, 5, 100],
+  [10, 3, 600, 160, 300, 100, 5, 100],
+  [8, 10, 30, 250, 30, 100, 5, 100]
+];
+let workout = null;
+
+const clock = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+function plan() {
+  const v = {};
+  FIELDS.forEach(k => v[k] = Math.max(0, Math.round(+$(k).value || 0)));
+  const list = [], add = (name, sec, watt) => { if (sec > 0) list.push({ name, sec, watt }); };
+  const reps = Math.min(v.reps, 50);
+  add('Aufwärmen', v.warm * 60, v.easyW);
+  for (let i = 1; i <= reps; i++) {
+    add(`Belastung ${i}/${reps}`, v.on, v.onW);
+    if (i < reps) add(`Erholung ${i}/${reps - 1}`, v.off, v.offW);
+  }
+  add('Ausfahren', v.cool * 60, v.easyW);
+  return list;
+}
+
+function showTotal() {
+  $('total').textContent = 'Dauer: ' + clock(plan().reduce((t, p) => t + p.sec, 0)) + ' min';
+  try { localStorage.setItem('intervall', JSON.stringify(FIELDS.map(k => $(k).value))); } catch (_) {}
+}
+const fill = values => { FIELDS.forEach((k, i) => $(k).value = values[i]); showTotal(); };
+
+function beep(freq = 880) {
+  const a = workout?.audio;
+  if (!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.frequency.value = freq; g.gain.value = .2;
+  o.connect(g).connect(a.destination);
+  o.start(); o.stop(a.currentTime + .15);
+}
+
+function segmentTarget() {
+  target = Math.min(max, Math.max(min, workout.list[workout.i].watt + workout.offset));
+  show();
+  if (running) sendTarget().catch(e => say(e.message));
+}
+
+function render() {
+  const w = workout, seg = w.list[w.i], next = w.list[w.i + 1];
+  const left = Math.max(0, Math.ceil(w.left / 1000));
+  $('phase').textContent = seg.name + (w.paused ? ' (Pause)' : '');
+  $('left').textContent = clock(left);
+  $('bar').value = 1 - w.left / (seg.sec * 1000);
+  $('next').textContent = next ? `Danach: ${next.name}, ${Math.min(max, Math.max(min, next.watt + w.offset))} W` : 'Letzter Abschnitt';
+  $('pause').textContent = w.paused ? 'Weiter' : 'Pause';
+}
+
+function nextSegment() {
+  if (++workout.i >= workout.list.length) {
+    beep(1320);
+    return stopAll('Training geschafft');
+  }
+  workout.left = workout.list[workout.i].sec * 1000;
+  workout.shown = null;
+  beep(1320);
+  segmentTarget();
+  render();
+}
+
+// Restzeit über die Uhr berechnen, damit sie auch im Hintergrund stimmt
+function tick() {
+  const w = workout;
+  if (!w || w.paused) return;
+  const now = Date.now();
+  w.left -= now - w.last;
+  w.last = now;
+  if (w.left <= 0) return nextSegment();
+  const left = Math.ceil(w.left / 1000);
+  if (left <= 3 && w.shown !== left) beep();
+  w.shown = left;
+  render();
+}
+
+async function resume() {
+  // Manche Trainer lehnen "Start" ab, wenn sie schon laufen
+  await send([0x07]).catch(() => {});
+  await sendTarget();
+  running = true;
+}
+
+async function startWorkout() {
+  const list = plan();
+  if (!list.length) return say('Das Programm ist leer');
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  quick.forEach(b => b.disabled = true);
+  workout = { list, i: 0, offset: 0, left: list[0].sec * 1000, paused: true, audio: Audio && new Audio() };
+  segmentTarget();
+  try {
+    await resume();
+    if (!workout) return;
+    workout.paused = false; workout.last = Date.now();
+    workout.timer = setInterval(tick, 200);
+    $('run').hidden = false; render();
+    say('Intervalltraining läuft');
+  } catch (e) { await stopAll(e.message); }
+}
+
+function pauseWorkout() {
+  if (!workout || workout.paused) return;
+  tick();
+  if (workout) { workout.paused = true; render(); }
+}
+
+async function togglePause() {
+  try {
+    if (workout.paused) {
+      await resume();
+      workout.paused = false; workout.last = Date.now();
+      say('Intervalltraining läuft');
+    } else {
+      pauseWorkout(); running = false;
+      await send([0x08, 0x02]);
+      say('Pausiert');
+    }
+    if (workout) render();
+  } catch (e) { say(e.message); }
+}
+
+async function stopAll(text) {
+  running = false; clearTimeout(debounce);
+  if (workout) {
+    clearInterval(workout.timer);
+    const audio = workout.audio;
+    setTimeout(() => audio?.close(), 500);
+    workout = null;
+    $('run').hidden = true;
+    quick.forEach(b => b.disabled = !device?.gatt?.connected);
+  }
+  try { await send([0x08, 0x01]); say(text); }
+  catch (e) { say(e.message); }
+}
+
+// --- Bedienung ---
 $('connect').onclick = connect;
-document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => setTarget(target + +b.dataset.d));
+document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
+  if (!workout) return setTarget(target + +b.dataset.d);
+  // Im Training verschiebt +/- alle Abschnitte um denselben Wert
+  workout.offset = target + +b.dataset.d - workout.list[workout.i].watt;
+  segmentTarget();
+  if (!$('run').hidden) render();
+});
 document.querySelectorAll('[data-w]').forEach(b => b.onclick = () => setTarget(+b.dataset.w));
 $('start').onclick = async () => {
   try { await send([0x07]); await sendTarget(); running = true; say('ERG aktiv'); }
   catch (e) { say(e.message); }
 };
-$('stop').onclick = async () => {
-  running = false; clearTimeout(debounce);
-  try { await send([0x08, 0x01]); say('Gestoppt'); }
-  catch (e) { say(e.message); }
-};
+$('stop').onclick = () => stopAll('Gestoppt');
+$('go').onclick = startWorkout;
+$('pause').onclick = togglePause;
+$('skip').onclick = nextSegment;
+$('preset').onchange = e => fill(PRESETS[e.target.value]);
+FIELDS.forEach(k => $(k).oninput = showTotal);
+let saved;
+try { saved = JSON.parse(localStorage.getItem('intervall')); } catch (_) {}
+fill(saved?.length === FIELDS.length ? saved : PRESETS[0]);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && device?.gatt?.connected) navigator.wakeLock?.request('screen').catch(() => {});
+});
 </script>
 </body>
 </html>
