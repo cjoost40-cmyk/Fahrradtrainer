@@ -22,12 +22,27 @@ label{display:block;color:#999;font-size:.85rem}
 #left{font-size:3rem;font-weight:700}
 progress{width:100%;accent-color:#1769e0;color-scheme:dark}
 [hidden]{display:none!important}
+.full{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:16px;padding:24px;z-index:10}
+#choose{background:#111}
+#choose button{max-width:320px;font-size:1.8rem;padding:32px;background:#1769e0}
+#choose button+button{background:#7b3fc4}
+#party{background:rgba(0,0,0,.88);z-index:20}
+#party canvas{position:absolute;inset:0;width:100%;height:100%}
+#party p{position:relative;font-size:1.8rem;font-weight:700;margin:0}
+#who{margin-bottom:8px;padding:10px}
 #connect{background:#1769e0}
 #stop{background:#b3261e}
 </style>
 </head>
 <body>
+<div id="choose" class="full">
+<h1>Wer trainiert?</h1>
+<button data-p=""></button>
+<button data-p="_2"></button>
+</div>
+<div id="party" class="full" hidden><canvas></canvas><p>Stark gemacht!</p><p id="quote"></p><p><small>Jetzt locker ausfahren. Tippen zum Schließen.</small></p></div>
 <main>
+<button id="who"></button>
 <button id="connect">Mit Trainer verbinden</button>
 <p id="status">Nicht verbunden</p>
 <small>Zielleistung</small>
@@ -52,6 +67,7 @@ progress{width:100%;accent-color:#1769e0;color-scheme:dark}
 </div>
 <h2>Dein Profil</h2>
 <div class="form">
+<label>Name<input id="name" maxlength="20"></label>
 <label>Geschlecht<select id="sex"><option value="">bitte wählen</option><option value="f">Frau</option><option value="m">Mann</option></select></label>
 <label>Gewicht (kg)<input id="kg" type="number" min="30" max="200"></label>
 <label>Fitness<select id="level"><option value="0">Einsteiger</option><option value="1">Fortgeschritten</option><option value="2">Sehr fit</option></select></label>
@@ -80,7 +96,7 @@ progress{width:100%;accent-color:#1769e0;color-scheme:dark}
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const controls = [...document.querySelectorAll('button:not(#connect)')];
+const controls = [...document.querySelectorAll('button:not(#connect):not(#who):not([data-p])')];
 const quick = [...document.querySelectorAll('[data-w]'), $('start'), $('go')];
 let device, cp, target = 100, min = 30, max = 600, running = false;
 let queue = Promise.resolve(), pending = null;
@@ -194,6 +210,70 @@ function showProfile() {
   $('ftpinfo').textContent = f ? `${+$('ftp').value === f ? 'Deine' : 'Geschätzte'} FTP: ${f} W` : 'Profil ausfüllen, dann passen sich die Watt an.';
 }
 
+// Jedes Profil speichert seine Werte getrennt
+let who = '';
+const store = (key, value) => { try { localStorage.setItem(key + who, value); } catch (_) {} };
+const read = key => { try { return localStorage.getItem(key + who); } catch (_) { return null; } };
+const parse = key => { try { return JSON.parse(read(key)); } catch (_) { return null; } };
+const nameOf = suffix => { who = suffix; return read('name') || (suffix ? 'Profil 2' : 'Profil 1'); };
+
+function showNames() {
+  const current = who;
+  document.querySelectorAll('[data-p]').forEach(b => b.textContent = nameOf(b.dataset.p));
+  $('who').textContent = '👤 ' + nameOf(current) + ' · wechseln';
+}
+
+function loadProfile(suffix) {
+  who = suffix;
+  $('name').value = read('name') || '';
+  const profile = parse('profil');
+  ['', '', '0', ''].forEach((empty, i) => $(PROFILE[i]).value = profile?.[i] ?? empty);
+  $('preset').value = read('programm') || '0';
+  const saved = parse('intervall');
+  if (saved?.length === FIELDS.length) fill(saved); else usePreset();
+  showProfile();
+  showNames();
+  target = 100;
+  show();
+}
+
+// --- Feuerwerk ---
+const QUOTES = ['Du warst stärker als deine Ausreden.', 'Jeder Tritt hat sich gelohnt.', 'Heute geschafft, morgen stärker.', 'Dranbleiben zahlt sich aus.', 'Das kannst du dir jetzt anrechnen!'];
+let frame, partyTimer;
+
+function endParty() {
+  cancelAnimationFrame(frame); clearTimeout(partyTimer);
+  $('party').hidden = true;
+}
+
+function party() {
+  endParty();
+  $('quote').textContent = QUOTES[Math.floor(Math.random() * QUOTES.length)];
+  $('party').hidden = false;
+  const c = $('party').querySelector('canvas'), g = c.getContext('2d');
+  c.width = c.clientWidth; c.height = c.clientHeight;
+  let sparks = [], count = 0;
+  const draw = () => {
+    g.clearRect(0, 0, c.width, c.height);
+    if (count++ % 30 === 0) {
+      const x = c.width * (.2 + Math.random() * .6), y = c.height * (.1 + Math.random() * .4), hue = Math.random() * 360;
+      for (let i = 0; i < 50; i++) {
+        const angle = i / 50 * Math.PI * 2, speed = 1 + Math.random() * 3;
+        sparks.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, life: 70, hue });
+      }
+    }
+    sparks = sparks.filter(p => p.life-- > 0);
+    sparks.forEach(p => {
+      p.x += p.vx; p.y += p.vy; p.vy += .04;
+      g.fillStyle = `hsla(${p.hue},100%,65%,${p.life / 70})`;
+      g.beginPath(); g.arc(p.x, p.y, 2.5, 0, 7); g.fill();
+    });
+    frame = requestAnimationFrame(draw);
+  };
+  draw();
+  partyTimer = setTimeout(endParty, 8000);
+}
+
 const clock = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 
 function plan() {
@@ -212,7 +292,8 @@ function plan() {
 
 function showTotal() {
   $('total').textContent = 'Dauer: ' + clock(plan().reduce((t, p) => t + p.sec, 0)) + ' min';
-  try { localStorage.setItem('intervall', JSON.stringify(FIELDS.map(k => $(k).value))); } catch (_) {}
+  store('intervall', JSON.stringify(FIELDS.map(k => $(k).value)));
+  store('programm', $('preset').value);
 }
 const fill = values => { FIELDS.forEach((k, i) => $(k).value = values[i]); showTotal(); };
 
@@ -244,11 +325,13 @@ function render() {
 function nextSegment() {
   if (++workout.i >= workout.list.length) {
     beep(1320);
+    if (workout.list[workout.i - 1].name !== 'Ausfahren') party();
     return stopAll('Training geschafft');
   }
   workout.left = workout.list[workout.i].sec * 1000;
   workout.shown = null;
   beep(1320);
+  if (workout.list[workout.i].name === 'Ausfahren') party();
   segmentTarget();
   render();
 }
@@ -347,15 +430,20 @@ $('skip').onclick = nextSegment;
 $('preset').onchange = usePreset;
 PROFILE.forEach(k => $(k).oninput = () => {
   showProfile();
+  store('profil', JSON.stringify(PROFILE.map(id => $(id).value)));
   usePreset();
-  try { localStorage.setItem('profil', JSON.stringify(PROFILE.map(id => $(id).value))); } catch (_) {}
 });
-try { JSON.parse(localStorage.getItem('profil'))?.forEach((v, i) => $(PROFILE[i]).value = v); } catch (_) {}
-showProfile();
-FIELDS.forEach(k => $(k).oninput = showTotal);
-let saved;
-try { saved = JSON.parse(localStorage.getItem('intervall')); } catch (_) {}
-fill(saved?.length === FIELDS.length ? saved : PRESETS[0]);
+$('name').oninput = () => { store('name', $('name').value.trim()); showNames(); };
+document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+  loadProfile(b.dataset.p);
+  $('choose').hidden = true;
+});
+$('who').onclick = () => {
+  if (running || workout) return say('Zum Wechseln erst auf Stopp tippen');
+  $('choose').hidden = false;
+};
+$('party').onclick = endParty;
+loadProfile('');
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && device?.gatt?.connected) navigator.wakeLock?.request('screen').catch(() => {});
 });
